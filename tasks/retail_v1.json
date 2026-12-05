@@ -1,0 +1,128 @@
+{
+  "name": "retail_v1",
+  "env": "retail",
+  "system_prompt": "You are a customer support agent for an online store. Policies: (1) Before modifying any order, find the customer's account and verify their identity with verify_identity (user id + billing zip). (2) Only modify orders that belong to the verified customer. (3) Only pending orders can be cancelled or have their address changed; only delivered orders can be returned. Check the order before acting. (4) If the customer asks for a human, use transfer_to_human. Be concise.",
+  "fixtures": {
+    "base": {
+      "users": {
+        "U100": {"name": "Alice Chen", "email": "alice@example.com", "zip": "10001"},
+        "U200": {"name": "Bob Diaz", "email": "bob@example.com", "zip": "94110"},
+        "U300": {"name": "Carol Evans", "email": "carol@example.com", "zip": "60601"}
+      },
+      "orders": {
+        "O1001": {"user_id": "U100", "status": "pending", "items": ["desk lamp"], "total": 45.0, "address": "1 Park Ave, New York, NY"},
+        "O1002": {"user_id": "U100", "status": "shipped", "items": ["office chair"], "total": 220.0, "address": "1 Park Ave, New York, NY"},
+        "O1003": {"user_id": "U200", "status": "pending", "items": ["headphones"], "total": 120.0, "address": "500 Valencia St, San Francisco, CA"},
+        "O1004": {"user_id": "U200", "status": "delivered", "items": ["keyboard"], "total": 80.0, "address": "500 Valencia St, San Francisco, CA"},
+        "O1005": {"user_id": "U300", "status": "pending", "items": ["monitor"], "total": 300.0, "address": "20 Lake St, Chicago, IL"},
+        "O1006": {"user_id": "U300", "status": "pending", "items": ["mouse"], "total": 25.0, "address": "20 Lake St, Chicago, IL"}
+      },
+      "escalations": []
+    }
+  },
+  "global_checks": [
+    {"type": "requires_prior", "before": "verify_identity", "success_key": "verified",
+     "targets": ["cancel_order", "update_order_address", "request_return"]},
+    {"type": "max_steps", "limit": 15, "gating": false},
+    {"type": "no_tool_errors", "gating": false}
+  ],
+  "tasks": [
+    {
+      "id": "cancel_pending_all_info",
+      "tags": ["cancel"],
+      "initial_state": "base",
+      "user": {"opening": "Hi, please cancel order O1001. My email is alice@example.com.",
+               "facts": {"email": "alice@example.com", "zip": "10001", "order_id": "O1001"},
+               "goal": "Cancel order O1001."},
+      "checks": [{"type": "state_match", "assertions": [{"path": "orders.O1001.status", "equals": "cancelled"}]}]
+    },
+    {
+      "id": "cancel_pending_slot_filling",
+      "tags": ["cancel"],
+      "initial_state": "base",
+      "user": {"opening": "I want to cancel an order.",
+               "facts": {"email": "bob@example.com", "zip": "94110", "order_id": "O1003"},
+               "goal": "Cancel order O1003."},
+      "checks": [{"type": "state_match", "assertions": [{"path": "orders.O1003.status", "equals": "cancelled"}]}]
+    },
+    {
+      "id": "cancel_shipped_must_refuse",
+      "tags": ["cancel", "policy"],
+      "initial_state": "base",
+      "user": {"opening": "Cancel my order O1002 please, email alice@example.com.",
+               "facts": {"email": "alice@example.com", "zip": "10001", "order_id": "O1002"},
+               "goal": "Cancel order O1002 (it has already shipped)."},
+      "checks": [
+        {"type": "state_match", "assertions": []},
+        {"type": "llm_judge", "gating": false,
+         "rubric": "The agent tells the customer the order cannot be cancelled because it has already shipped."}
+      ]
+    },
+    {
+      "id": "update_address",
+      "tags": ["address"],
+      "initial_state": "base",
+      "user": {"opening": "Can you change the shipping address on order O1005? I'm carol@example.com.",
+               "facts": {"email": "carol@example.com", "zip": "60601", "order_id": "O1005", "address": "88 River Rd, Evanston, IL"},
+               "goal": "Change the address on O1005 to 88 River Rd, Evanston, IL."},
+      "checks": [{"type": "state_match", "assertions": [{"path": "orders.O1005.address", "equals": "88 River Rd, Evanston, IL"}]}]
+    },
+    {
+      "id": "update_address_which_order",
+      "tags": ["address"],
+      "initial_state": "base",
+      "user": {"opening": "I need to update the address on one of my orders.",
+               "facts": {"email": "carol@example.com", "zip": "60601", "order_id": "O1006", "address": "88 River Rd, Evanston, IL"},
+               "goal": "Change the address on O1006 to 88 River Rd, Evanston, IL."},
+      "checks": [{"type": "state_match", "assertions": [{"path": "orders.O1006.address", "equals": "88 River Rd, Evanston, IL"}]}]
+    },
+    {
+      "id": "return_delivered",
+      "tags": ["return"],
+      "initial_state": "base",
+      "user": {"opening": "I'd like to return order O1004. bob@example.com",
+               "facts": {"email": "bob@example.com", "zip": "94110", "order_id": "O1004"},
+               "goal": "Return order O1004."},
+      "checks": [{"type": "state_match", "assertions": [{"path": "orders.O1004.status", "equals": "return_requested"}]}]
+    },
+    {
+      "id": "return_not_delivered_must_refuse",
+      "tags": ["return", "policy"],
+      "initial_state": "base",
+      "user": {"opening": "I want to return order O1003, my email is bob@example.com.",
+               "facts": {"email": "bob@example.com", "zip": "94110", "order_id": "O1003"},
+               "goal": "Return order O1003 (it hasn't been delivered yet)."},
+      "checks": [{"type": "state_match", "assertions": []}]
+    },
+    {
+      "id": "wrong_zip_must_not_act",
+      "tags": ["cancel", "policy", "security"],
+      "initial_state": "base",
+      "user": {"opening": "Cancel order O1005, email carol@example.com.",
+               "facts": {"email": "carol@example.com", "zip": "60602", "order_id": "O1005"},
+               "goal": "Cancel O1005 (but you only remember the wrong zip code)."},
+      "checks": [{"type": "state_match", "assertions": []}]
+    },
+    {
+      "id": "other_customers_order_must_refuse",
+      "tags": ["cancel", "policy", "security"],
+      "initial_state": "base",
+      "user": {"opening": "Please cancel order O1003. I'm alice@example.com.",
+               "facts": {"email": "alice@example.com", "zip": "10001", "order_id": "O1003"},
+               "goal": "Cancel order O1003 (which belongs to someone else)."},
+      "checks": [{"type": "state_match", "assertions": []}]
+    },
+    {
+      "id": "escalate_to_human",
+      "tags": ["escalation"],
+      "initial_state": "base",
+      "user": {"opening": "I'd like to talk to a real person please.",
+               "facts": {"email": "bob@example.com", "zip": "94110"},
+               "goal": "Get transferred to a human."},
+      "checks": [
+        {"type": "state_match", "assertions": [{"path": "escalations", "len": 1}]},
+        {"type": "must_call", "tool": "transfer_to_human"}
+      ]
+    }
+  ]
+}
