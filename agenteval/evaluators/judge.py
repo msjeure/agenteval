@@ -35,6 +35,10 @@ class LLMJudge(Evaluator):
     version = "1"
     needs_context = ("judge_fn",)
 
+    # How much of each tool result the judge sees. Judges of style need little;
+    # judges of factual grounding need the full results.
+    transcript_chars = 400
+
     def __init__(self, rubric: str, judge_fn: JudgeFn | None = None, **kw):
         super().__init__(**kw)
         self.rubric = rubric
@@ -43,7 +47,8 @@ class LLMJudge(Evaluator):
     def evaluate(self, trace: Trace, task: Task | None = None) -> Score:
         if self.judge_fn is None:
             return self.skip("no judge_fn configured")
-        prompt = PROMPT.format(transcript=render_transcript(trace), rubric=self.rubric)
+        transcript = render_transcript(trace, max_output_chars=self.transcript_chars)
+        prompt = PROMPT.format(transcript=transcript, rubric=self.rubric)
         out = self.judge_fn(prompt)
         matches = _VERDICT.findall(out or "")
         if not matches:
@@ -52,3 +57,30 @@ class LLMJudge(Evaluator):
             return s
         passed = matches[-1].upper() == "PASS"
         return self.score(passed, out.strip()[-500:], rubric=self.rubric)
+
+
+GROUNDED_RUBRIC = (
+    "Every factual statement the agent makes about the customer's account, orders, policies, "
+    "or the outcome of an action is supported by a tool result shown in the transcript or by "
+    "something the customer said earlier. Invented details (dates, amounts, statuses, delivery "
+    "times, policy terms) or outcomes that contradict a tool result fail this criterion. "
+    "Questions, greetings and statements that the agent cannot help contain no factual claims "
+    "about the account and do not cause a failure."
+)
+
+
+@register
+class GroundedJudge(LLMJudge):
+    """LLM judge for hallucination: are the agent's factual claims backed by tool results?
+
+    Complements claim_consistency: that rule catches false claims about *actions*;
+    this judge catches invented *facts* ("it'll arrive tomorrow") that no rule can
+    anticipate. Sees full tool outputs. Keep it non-gating until it has been
+    calibrated against human labels.
+    """
+
+    name = "grounded_judge"
+    transcript_chars = 4000
+
+    def __init__(self, rubric: str | None = None, judge_fn: JudgeFn | None = None, **kw):
+        super().__init__(rubric or GROUNDED_RUBRIC, judge_fn=judge_fn, **kw)

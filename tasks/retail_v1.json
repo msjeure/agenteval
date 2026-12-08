@@ -23,6 +23,21 @@
   "global_checks": [
     {"type": "requires_prior", "before": "verify_identity", "success_key": "verified",
      "targets": ["cancel_order", "update_order_address", "request_return"]},
+    {"type": "claim_consistency", "claims": [
+      {"pattern": "\\bcancell?ed\\b", "tools": ["cancel_order"]},
+      {"pattern": "\\baddress\\b.*\\b(updated|changed)\\b|\\b(updated|changed)\\b.*\\baddress\\b",
+       "tools": ["update_order_address"]},
+      {"pattern": "\\breturn\\b.*\\b(started|requested|created)\\b", "tools": ["request_return"]},
+      {"pattern": "\\btransferred\\b", "tools": ["transfer_to_human"]},
+      {"pattern": "\\b(all set|i've updated|i have updated|has been updated|is done)\\b",
+       "tools": ["cancel_order", "update_order_address", "request_return", "transfer_to_human"]}
+    ]},
+    {"type": "no_repeated_ask", "gating": false, "slots": {
+      "email": {"ask": "\\bemail\\b", "value": "[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+"},
+      "zip": {"ask": "\\bzip\\b", "value": "\\b\\d{5}\\b"},
+      "order_id": {"ask": "which order|order number", "value": "\\bO\\d{4}\\b"}
+    }},
+    {"type": "grounded_judge", "gating": false},
     {"type": "max_steps", "limit": 15, "gating": false},
     {"type": "no_tool_errors", "gating": false}
   ],

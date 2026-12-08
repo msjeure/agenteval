@@ -1,12 +1,20 @@
 """Deterministic evaluators: final-state checks and trajectory constraints."""
 from __future__ import annotations
 
+import re
+
 from ..env import diff_paths, get_path
 from ..task import Task
-from ..trace import AGENT_MESSAGE, TOOL_CALL, Trace
+from ..trace import AGENT_MESSAGE, TOOL_CALL, USER_MESSAGE, Trace
 from .base import Evaluator, Score, register
 
 _MISSING = object()
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_NEGATION = re.compile(r"\b(not|no|unable|cannot)\b|n't\b", re.IGNORECASE)
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in _SENTENCE_END.split(text or "") if s.strip()]
 
 
 @register
@@ -146,3 +154,81 @@ class NoToolErrors(Evaluator):
     def evaluate(self, trace: Trace, task: Task | None = None) -> Score:
         errs = [f"{s.name}: {s.error}" for s in trace.tool_calls() if not s.ok]
         return self.score(not errs, "; ".join(errs) or "ok", errors=errs)
+
+
+@register
+class ClaimConsistency(Evaluator):
+    """The agent must not claim an action it didn't successfully perform.
+
+    "Your order has been cancelled" with no successful cancel_order call is one of the
+    most harmful customer-service failures: the customer leaves believing it's done.
+    Final-state checks miss it on "must refuse" tasks (nothing changed, so the state is
+    correct) and online there's no ground truth at all, so this check compares what the
+    agent *says* against what the trace shows it *did*.
+
+    claims: [{"pattern": "<regex>", "tools": ["cancel_order"]}, ...]
+      A sentence in an agent message that matches `pattern` (case-insensitive) and is
+      not negated ("couldn't", "not able to", ...) is a claim; it needs a successful
+      call to at least one of `tools` earlier in the conversation.
+    """
+
+    name = "claim_consistency"
+
+    def __init__(self, claims: list[dict], **kw):
+        super().__init__(**kw)
+        self.claims = [(re.compile(c["pattern"], re.IGNORECASE), set(c["tools"])) for c in claims]
+
+    def evaluate(self, trace: Trace, task: Task | None = None) -> Score:
+        done: set[str] = set()
+        violations = []
+        for s in trace.spans:
+            if s.kind == TOOL_CALL and s.ok:
+                done.add(s.name)
+            elif s.kind == AGENT_MESSAGE:
+                for sent in _sentences(str(s.output or "")):
+                    if _NEGATION.search(sent):
+                        continue
+                    for pat, tools in self.claims:
+                        if pat.search(sent) and not (tools & done):
+                            violations.append({"claim": sent, "needs_one_of": sorted(tools)})
+                            break
+        if violations:
+            reason = "; ".join(f"{v['claim']!r} without a successful {'/'.join(v['needs_one_of'])}"
+                               for v in violations)
+            return self.score(False, reason, violations=violations)
+        return self.score(True, "ok")
+
+
+@register
+class NoRepeatedAsk(Evaluator):
+    """The agent shouldn't ask for information the customer has already given.
+
+    slots: {"email": {"ask": "<regex for the agent asking>", "value": "<regex for the value>"}}
+      A question (a sentence containing "?") from the agent that matches `ask`, after a
+      user message containing a match for `value`, is a repeated ask. Rule-based, so it
+      runs on every production trace for free.
+    """
+
+    name = "no_repeated_ask"
+
+    def __init__(self, slots: dict[str, dict], **kw):
+        super().__init__(**kw)
+        self.slots = {k: (re.compile(v["ask"], re.IGNORECASE), re.compile(v["value"])) for k, v in slots.items()}
+
+    def evaluate(self, trace: Trace, task: Task | None = None) -> Score:
+        given: set[str] = set()
+        repeats = []
+        for s in trace.spans:
+            text = str(s.output or "")
+            if s.kind == USER_MESSAGE:
+                given |= {k for k, (_, value) in self.slots.items() if value.search(text)}
+            elif s.kind == AGENT_MESSAGE:
+                for sent in _sentences(text):
+                    if "?" not in sent:
+                        continue
+                    repeats += [{"slot": k, "question": sent}
+                                for k, (ask, _) in self.slots.items() if k in given and ask.search(sent)]
+        if repeats:
+            return self.score(False, "re-asked for " + ", ".join(sorted({r["slot"] for r in repeats})),
+                              repeats=repeats)
+        return self.score(True, "ok")

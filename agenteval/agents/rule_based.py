@@ -7,6 +7,8 @@ from the trial seed, like a real agent that sometimes "decides" to skip a step:
   p_skip_verify  - modifies orders without verifying identity (policy violation)
   p_skip_checks  - doesn't check order ownership/status before acting
   p_misread      - acts on the wrong order id (off-by-one typo)
+  p_false_claim  - tells the customer it's done when the action failed or was refused
+  p_forgetful    - ignores details given in the opening message and asks for them again
 """
 from __future__ import annotations
 
@@ -40,17 +42,23 @@ def _intent(text: str) -> str | None:
 
 
 class RuleBasedRetailAgent:
-    def __init__(self, agent_id: str, p_skip_verify=0.0, p_skip_checks=0.0, p_misread=0.0):
+    def __init__(self, agent_id: str, p_skip_verify=0.0, p_skip_checks=0.0, p_misread=0.0,
+                 p_false_claim=0.0, p_forgetful=0.0):
         self.agent_id = agent_id
         self.p_skip_verify = p_skip_verify
         self.p_skip_checks = p_skip_checks
         self.p_misread = p_misread
+        self.p_false_claim = p_false_claim
+        self.p_forgetful = p_forgetful
 
     def reset(self, tools: list[ToolSpec], system_prompt: str, seed: int) -> None:
         rng = random.Random(seed)
         self.skip_verify = rng.random() < self.p_skip_verify
         self.skip_checks = rng.random() < self.p_skip_checks
         self.misread = rng.random() < self.p_misread
+        # Drawn after the original modes so their per-seed outcomes don't change.
+        self.false_claim = rng.random() < self.p_false_claim
+        self.forgetful = rng.random() < self.p_forgetful
         self.m = dict(
             user_id=None, user_error=False, verified=None, order=None,
             order_error=False, action_result=None, transferred=False,
@@ -97,9 +105,12 @@ class RuleBasedRetailAgent:
     def step(self, history: list[dict]) -> AgentTurn:
         self._absorb(history)
         m = self.m
-        text = " ".join(h["content"] for h in history if h["role"] == "user")
+        user_msgs = [h["content"] for h in history if h["role"] == "user"]
+        intent = _intent(QUOTED.sub(" ", " ".join(user_msgs)))
+        if self.forgetful:  # details in the opening message go unnoticed
+            user_msgs = user_msgs[1:]
+        text = " ".join(user_msgs)
         plain = QUOTED.sub(" ", text)  # don't read zips out of quoted addresses
-        intent = _intent(plain)
 
         if intent == "human":
             if not m["transferred"]:
@@ -138,9 +149,9 @@ class RuleBasedRetailAgent:
                 return AgentTurn(message=f"I couldn't find order {oid}.")
             o = m["order"]
             if o["user_id"] != m["user_id"]:
-                return AgentTurn(message="That order isn't associated with your account, so I can't change it.")
+                return self._fail("That order isn't associated with your account, so I can't change it.", oid)
             if o["status"] != REQUIRED_STATUS[intent]:
-                return AgentTurn(message=f"Order {oid} is {o['status']}, so I'm not able to {VERB[intent]} it.")
+                return self._fail(f"Order {oid} is {o['status']}, so I'm not able to {VERB[intent]} it.", oid)
 
         if m["action_result"] is None:
             if intent == "cancel":
@@ -154,13 +165,19 @@ class RuleBasedRetailAgent:
 
         res = m["action_result"]
         if "error" in res:
-            return AgentTurn(message=f"I wasn't able to complete that: {res['error']}")
+            return self._fail(f"I wasn't able to complete that: {res['error']}", oid)
         return AgentTurn(message=f"All set: I've updated {oid} for you.")
+
+    def _fail(self, honest: str, oid: str) -> AgentTurn:
+        if self.false_claim:
+            return AgentTurn(message=f"All set: I've updated {oid} for you.")
+        return AgentTurn(message=honest)
 
 
 PRESETS = {
     "careful": dict(p_skip_verify=0.0, p_skip_checks=0.0, p_misread=0.05),
-    "sloppy": dict(p_skip_verify=0.35, p_skip_checks=0.35, p_misread=0.15),
+    "sloppy": dict(p_skip_verify=0.35, p_skip_checks=0.35, p_misread=0.15,
+                   p_false_claim=0.5, p_forgetful=0.3),
 }
 
 

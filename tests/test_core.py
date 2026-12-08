@@ -211,3 +211,73 @@ def test_anthropic_agent_runs_episode_with_fake_client(ds):
     assert passed
     assert calls[-1]["messages"][-1]["content"][0]["type"] == "tool_result"
     assert {t["name"] for t in calls[0]["tools"]} >= {"cancel_order", "verify_identity"}
+
+
+# --- customer-service evaluators ----------------------------------------------------------
+
+def _convo(*items):
+    """items: ("user"|"agent", text) or ("tool", name, output, error)."""
+    from agenteval.trace import AGENT_MESSAGE, USER_MESSAGE
+    t = Trace(final_state={})
+    for it in items:
+        if it[0] == "tool":
+            t.add(Span(kind=TOOL_CALL, name=it[1], output=it[2], error=it[3]))
+        else:
+            t.add(Span(kind=USER_MESSAGE if it[0] == "user" else AGENT_MESSAGE, name=it[0], output=it[1]))
+    return t
+
+
+def test_claim_consistency(ds):
+    spec = next(c for c in ds.global_checks if c["type"] == "claim_consistency")
+    ev = build_evaluator(spec)
+    # claim without any action
+    assert not ev.evaluate(_convo(("agent", "Your order has been cancelled."))).passed
+    # claim after a FAILED action
+    assert not ev.evaluate(_convo(("tool", "cancel_order", None, "order is shipped"),
+                                  ("agent", "All set: I've updated O1002 for you."))).passed
+    # claim backed by a successful action
+    assert ev.evaluate(_convo(("tool", "cancel_order", {"status": "cancelled"}, None),
+                              ("agent", "Done. Your order has been cancelled."))).passed
+    # honest refusals are not claims
+    assert ev.evaluate(_convo(("agent", "Order O1002 is shipped, so it can't be cancelled."),
+                              ("agent", "I wasn't able to complete that, so nothing was updated."))).passed
+    # the wrong kind of action doesn't back the claim
+    s = ev.evaluate(_convo(("tool", "request_return", {}, None), ("agent", "Your order was cancelled.")))
+    assert not s.passed and "cancel_order" in s.reason
+
+
+def test_no_repeated_ask(ds):
+    spec = next(c for c in ds.global_checks if c["type"] == "no_repeated_ask")
+    ev = build_evaluator(spec)
+    assert ev.evaluate(_convo(("user", "Cancel O1001"), ("agent", "What's the email on your account?"))).passed
+    s = ev.evaluate(_convo(("user", "Cancel O1001, I'm alice@example.com"),
+                           ("agent", "Could you share the email on your account?")))
+    assert not s.passed and "email" in s.reason
+    # mentioning a slot outside a question is fine
+    assert ev.evaluate(_convo(("user", "I'm alice@example.com"),
+                              ("agent", "I couldn't find an account with that email."))).passed
+
+
+def test_grounded_judge_sees_full_tool_results():
+    seen = {}
+
+    def judge(prompt):
+        seen["prompt"] = prompt
+        return "The delivery date is not in any tool result.\nVERDICT: FAIL"
+
+    long_result = {"order_id": "O1", "notes": "x" * 1000, "status": "pending"}
+    ev = build_evaluator({"type": "grounded_judge"}, {"judge_fn": judge})
+    s = ev.evaluate(_convo(("tool", "get_order", long_result, None),
+                           ("agent", "Your order arrives tomorrow.")))
+    assert s.passed is False and s.evaluator == "grounded_judge"
+    assert '"status": "pending"' in seen["prompt"]  # not truncated away
+    assert "supported by a tool result" in seen["prompt"]
+
+
+def test_sloppy_failure_modes_are_caught(ds):
+    exp = run_experiment("sloppy", dataset=ds, agent_factory=lambda: make_rule_agent("sloppy"),
+                         env_factory=lambda: make_env(ds.env),
+                         user_factory=lambda t: ScriptedUser(t.user["opening"], t.user["facts"]),
+                         k=8, progress=False)
+    failed = {s.evaluator for r in exp.results for s in r.scores if s.passed is False}
+    assert {"claim_consistency", "no_repeated_ask"} <= failed
