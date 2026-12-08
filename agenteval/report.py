@@ -39,6 +39,7 @@ def summarize(exp: Experiment) -> dict:
                 fail_by_eval[s.evaluator] += 1
     steps = [sum(1 for sp in r.trace.spans if sp.kind in ("tool_call", "agent_message")) for r in exp.results if not r.error]
     return {
+        "tool_calls": tool_call_totals(exp.results),
         "name": exp.name,
         "agent_id": exp.meta.get("agent_id"),
         "n_tasks": len(pt),
@@ -54,7 +55,27 @@ def summarize(exp: Experiment) -> dict:
     }
 
 
-def _pct(x: float) -> str:
+def tool_call_totals(results: list[TrialResult]) -> dict | None:
+    """Micro-averaged tool-call accuracy across all trials (pooled counts, not a mean of ratios)."""
+    tot = Counter()
+    for r in results:
+        for sc in r.scores:
+            if sc.evaluator == "tool_call_accuracy" and not sc.skipped and "counts" in sc.details:
+                tot.update(sc.details["counts"])
+    if not tot:
+        return None
+    selected = tot["correct"] + tot["wrong_args"]
+    return {
+        **dict(tot),
+        "tool_precision": selected / tot["actual"] if tot["actual"] else None,
+        "tool_recall": selected / tot["expected"] if tot["expected"] else None,
+        "arg_accuracy": tot["correct"] / selected if selected else None,
+    }
+
+
+def _pct(x: float | None) -> str:
+    if x is None:
+        return "  n/a"
     return f"{100 * x:5.1f}%"
 
 
@@ -69,6 +90,15 @@ def format_summary(exp: Experiment) -> str:
         "- reliability: " + ", ".join(f"pass^{k} {_pct(v)}" for k, v in s["pass_hat_k"].items()),
         "- capability:  " + ", ".join(f"pass@{k} {_pct(v)}" for k, v in s["pass_at_k"].items()),
         f"- avg agent steps: {s['avg_steps']:.1f}",
+    ]
+    tc = s["tool_calls"]
+    if tc:
+        lines.append(
+            f"- tool calls: selection precision {_pct(tc['tool_precision'])}, recall {_pct(tc['tool_recall'])}, "
+            f"arg accuracy {_pct(tc['arg_accuracy'])}  "
+            f"(wrong args {tc['wrong_args']}, missing {tc['missing']}, extra {tc['extra']})"
+        )
+    lines += [
         "",
         "| evaluator | fail rate |",
         "|---|---|",

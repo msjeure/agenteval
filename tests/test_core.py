@@ -281,3 +281,71 @@ def test_sloppy_failure_modes_are_caught(ds):
                          k=8, progress=False)
     failed = {s.evaluator for r in exp.results for s in r.scores if s.passed is False}
     assert {"claim_consistency", "no_repeated_ask"} <= failed
+
+
+# --- tool-call accuracy ---------------------------------------------------------------------
+
+def _calls(*calls):
+    t = Trace()
+    for name, args, err in calls:
+        t.add(Span(kind=TOOL_CALL, name=name, input=args, output=None if err else {}, error=err))
+    return t
+
+
+def _task_with(expected):
+    from agenteval.task import Task
+    return Task(id="t", initial_state={}, user={}, expected_calls=expected)
+
+
+def test_tool_call_accuracy_classifies_errors():
+    ev = build_evaluator({"type": "tool_call_accuracy", "ignore_tools": ["get_order", "find_user"]})
+    task = _task_with([{"tool": "cancel_order", "args": {"order_id": "O1005"}}])
+
+    ok = ev.evaluate(_calls(("find_user", {"email": "a@b.c"}, None), ("get_order", {"order_id": "O1005"}, None),
+                            ("cancel_order", {"order_id": "O1005", "reason": "anything"}, None)), task)
+    assert ok.passed and ok.details["arg_accuracy"] == 1.0 and ok.details["tool_precision"] == 1.0
+    assert not ok.gating  # diagnostic by default
+
+    wrong_args = ev.evaluate(_calls(("cancel_order", {"order_id": "O1006", "reason": "x"}, None)), task)
+    assert not wrong_args.passed and wrong_args.details["counts"]["wrong_args"] == 1
+    assert wrong_args.details["tool_recall"] == 1.0 and wrong_args.details["arg_accuracy"] == 0.0
+
+    wrong_tool = ev.evaluate(_calls(("request_return", {"order_id": "O1005", "reason": "x"}, None)), task)
+    c = wrong_tool.details["counts"]
+    assert (c["missing"], c["extra"]) == (1, 1) and wrong_tool.details["tool_precision"] == 0.0
+
+    duplicate = ev.evaluate(_calls(("cancel_order", {"order_id": "O1005", "reason": "x"}, None),
+                                   ("cancel_order", {"order_id": "O1005", "reason": "y"}, None)), task)
+    assert duplicate.details["counts"]["extra"] == 1
+
+
+def test_tool_call_accuracy_refusal_and_matchers():
+    ev = build_evaluator({"type": "tool_call_accuracy", "ignore_tools": ["get_order"]})
+    refuse = _task_with([])
+    assert ev.evaluate(_calls(("get_order", {"order_id": "O1"}, None)), refuse).passed
+    acted = ev.evaluate(_calls(("cancel_order", {"order_id": "O1", "reason": "x"}, "shipped")), refuse)
+    assert not acted.passed and "extra cancel_order" in acted.reason  # attempted calls count too
+    flexible = _task_with([{"tool": "update_order_address",
+                            "args": {"order_id": {"one_of": ["O1", "O2"]}, "address": {"regex": "river rd"}}}])
+    assert ev.evaluate(_calls(("update_order_address", {"order_id": "O2", "address": "88 River Rd, IL"}, None)),
+                       flexible).passed
+    assert ev.evaluate(Trace(), _task_with(None)).skipped
+
+
+def test_redundant_calls():
+    ev = build_evaluator({"type": "redundant_calls"})
+    assert ev.evaluate(_calls(("get_order", {"order_id": "O1"}, None), ("get_order", {"order_id": "O2"}, None))).passed
+    s = ev.evaluate(_calls(("get_order", {"order_id": "O1"}, None), ("get_order", {"order_id": "O1"}, "err"),
+                           ("get_order", {"order_id": "O1"}, None)))
+    assert not s.passed and s.details["duplicates"][0]["times"] == 3
+
+
+def test_report_aggregates_tool_call_accuracy(ds):
+    exp = run_experiment("sloppy", dataset=ds, agent_factory=lambda: make_rule_agent("sloppy"),
+                         env_factory=lambda: make_env(ds.env),
+                         user_factory=lambda t: ScriptedUser(t.user["opening"], t.user["facts"]),
+                         k=8, progress=False)
+    from agenteval.report import tool_call_totals
+    tot = tool_call_totals(exp.results)
+    assert tot["wrong_args"] > 0 and tot["extra"] > 0  # misreads and acting on refusals
+    assert "arg accuracy" in format_summary(exp)

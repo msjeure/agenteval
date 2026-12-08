@@ -38,6 +38,8 @@ $ agenteval compare runs/sloppy runs/careful
               - requires_prior    policy: e.g. verify identity before any mutation
               - claim_consistency agent never claims an action it didn't successfully do
               - no_repeated_ask   agent doesn't re-ask for details the customer gave
+              - tool_call_accuracy diagnostic: wrong tool / wrong args / missing / extra
+              - redundant_calls   same tool + same args called repeatedly
               - must_call / forbidden_tools / max_steps / no_tool_errors
               - llm_judge         binary rubric, pluggable judge_fn
               - grounded_judge    factual claims must be backed by tool results
@@ -88,6 +90,8 @@ agenteval run --agent anthropic:claude-sonnet-5-5 --user llm --judge-model claud
 | `claim_consistency` | "your order has been cancelled" when it wasn't | no | free |
 | `no_repeated_ask` | asking for the email the customer already gave | no | free |
 | `must_call` / `forbidden_tools` | required / disallowed actions | no | free |
+| `tool_call_accuracy` | wrong tool, wrong arguments, missing or extra actions | yes (`expected_calls`) | free |
+| `redundant_calls` | identical calls repeated (lost state, retry loops) | no | free |
 | `max_steps`, `no_tool_errors` | inefficiency, invalid tool use | no | free |
 | `grounded_judge` | invented facts ("it arrives tomorrow") | no | LLM call |
 | `llm_judge` | any subjective rubric | no | LLM call |
@@ -100,6 +104,29 @@ and keep them non-gating until calibrated against human labels.
 correct (nothing changed), so `state_match` passes even when the agent tells the
 customer "All set!". Only comparing what the agent *said* to what the trace shows it
 *did* catches it, and that comparison needs no ground truth, so it runs online too.
+
+### Tool-call accuracy is a diagnostic, not the verdict
+
+Requiring an agent to match a reference trajectory punishes valid alternatives, so
+pass/fail comes from outcomes. But when an outcome is wrong you want to know *why*.
+Annotate a task with the key action-taking calls:
+
+```json
+"expected_calls": [{"tool": "update_order_address",
+                    "args": {"order_id": "O1005", "address": {"regex": "river rd"}}}]
+```
+
+Only listed args are compared (skip free-text ones like `reason`); values can be
+literals, `{"regex": ...}`, `{"one_of": [...]}` or `{"any": true}`. Order isn't
+enforced, and lookups in `ignore_tools` are free. `"expected_calls": []` means the agent
+should take no action at all. The report pools counts across trials:
+
+```
+- tool calls: selection precision  77.6%, recall  93.8%, arg accuracy  93.3%  (wrong args 3, missing 3, extra 13)
+```
+
+Here low precision with high recall says the sloppy agent rarely skips actions but
+often takes ones it shouldn't (acting on orders it should have refused).
 
 ## Writing tasks
 

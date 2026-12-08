@@ -37,6 +37,9 @@ class Task:
     checks: list[dict] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Key tool calls a correct agent makes (diagnostic reference, not a required
+    # trajectory). None = not annotated; [] = no action-taking calls expected.
+    expected_calls: list[dict] | None = None
 
 
 @dataclass
@@ -75,6 +78,7 @@ def load_dataset(path: str | Path) -> Dataset:
                 checks=t.get("checks", []),
                 tags=t.get("tags", []),
                 metadata=t.get("metadata", {}),
+                expected_calls=t.get("expected_calls"),
             )
         )
     return Dataset(

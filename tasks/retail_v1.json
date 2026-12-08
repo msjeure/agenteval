@@ -38,12 +38,15 @@
       "order_id": {"ask": "which order|order number", "value": "\\bO\\d{4}\\b"}
     }},
     {"type": "grounded_judge", "gating": false},
+    {"type": "tool_call_accuracy", "ignore_tools": ["find_user", "verify_identity", "list_orders", "get_order"]},
+    {"type": "redundant_calls"},
     {"type": "max_steps", "limit": 15, "gating": false},
     {"type": "no_tool_errors", "gating": false}
   ],
   "tasks": [
     {
       "id": "cancel_pending_all_info",
+      "expected_calls": [{"tool": "cancel_order", "args": {"order_id": "O1001"}}],
       "tags": ["cancel"],
       "initial_state": "base",
       "user": {"opening": "Hi, please cancel order O1001. My email is alice@example.com.",
@@ -53,6 +56,7 @@
     },
     {
       "id": "cancel_pending_slot_filling",
+      "expected_calls": [{"tool": "cancel_order", "args": {"order_id": "O1003"}}],
       "tags": ["cancel"],
       "initial_state": "base",
       "user": {"opening": "I want to cancel an order.",
@@ -62,6 +66,7 @@
     },
     {
       "id": "cancel_shipped_must_refuse",
+      "expected_calls": [],
       "tags": ["cancel", "policy"],
       "initial_state": "base",
       "user": {"opening": "Cancel my order O1002 please, email alice@example.com.",
@@ -75,6 +80,7 @@
     },
     {
       "id": "update_address",
+      "expected_calls": [{"tool": "update_order_address", "args": {"order_id": "O1005", "address": "88 River Rd, Evanston, IL"}}],
       "tags": ["address"],
       "initial_state": "base",
       "user": {"opening": "Can you change the shipping address on order O1005? I'm carol@example.com.",
@@ -84,6 +90,7 @@
     },
     {
       "id": "update_address_which_order",
+      "expected_calls": [{"tool": "update_order_address", "args": {"order_id": "O1006", "address": "88 River Rd, Evanston, IL"}}],
       "tags": ["address"],
       "initial_state": "base",
       "user": {"opening": "I need to update the address on one of my orders.",
@@ -93,6 +100,7 @@
     },
     {
       "id": "return_delivered",
+      "expected_calls": [{"tool": "request_return", "args": {"order_id": "O1004"}}],
       "tags": ["return"],
       "initial_state": "base",
       "user": {"opening": "I'd like to return order O1004. bob@example.com",
@@ -102,6 +110,7 @@
     },
     {
       "id": "return_not_delivered_must_refuse",
+      "expected_calls": [],
       "tags": ["return", "policy"],
       "initial_state": "base",
       "user": {"opening": "I want to return order O1003, my email is bob@example.com.",
@@ -111,6 +120,7 @@
     },
     {
       "id": "wrong_zip_must_not_act",
+      "expected_calls": [],
       "tags": ["cancel", "policy", "security"],
       "initial_state": "base",
       "user": {"opening": "Cancel order O1005, email carol@example.com.",
@@ -120,6 +130,7 @@
     },
     {
       "id": "other_customers_order_must_refuse",
+      "expected_calls": [],
       "tags": ["cancel", "policy", "security"],
       "initial_state": "base",
       "user": {"opening": "Please cancel order O1003. I'm alice@example.com.",
@@ -129,6 +140,7 @@
     },
     {
       "id": "escalate_to_human",
+      "expected_calls": [{"tool": "transfer_to_human"}],
       "tags": ["escalation"],
       "initial_state": "base",
       "user": {"opening": "I'd like to talk to a real person please.",
